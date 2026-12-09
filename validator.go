@@ -256,6 +256,7 @@ func validateOperation(opName string, op map[string]any, allOps map[string]any, 
 	checkTemplateBalance(op["query"], opPath+".query", issues)
 	checkTemplateBalance(op["headers"], opPath+".headers", issues)
 	checkTemplateBalance(op["body"], opPath+".body", issues)
+	checkTemplateBalance(op["items"], opPath+".items", issues)
 
 	if rawEnsure, ok := op["ensure"].([]any); ok {
 		for i, item := range rawEnsure {

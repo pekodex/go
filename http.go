@@ -3,6 +3,7 @@ package pekodex
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -20,6 +21,7 @@ type HTTPRequest struct {
 	Body                  any
 	BodyType              string // "none", "json", "form", "text"
 	StrictJSONContentType bool
+	PreferHTTP1           bool
 }
 
 // HTTPResponse represents a completed HTTP exchange.
@@ -83,7 +85,22 @@ func (r *RateLimiter) Wait(ctx context.Context, host string) error {
 // DefaultHTTPClient is the built-in net/http implementation of HTTPClient.
 type DefaultHTTPClient struct {
 	Client      *http.Client
+	HTTP1Client *http.Client
 	RateLimiter *RateLimiter
+
+	http1Once sync.Once
+}
+
+func newHTTP1Transport() *http.Transport {
+	var tr *http.Transport
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		tr = dt.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	return tr
 }
 
 func NewDefaultHTTPClient(timeout time.Duration, rateLimitPerSecond float64) *DefaultHTTPClient {
@@ -92,8 +109,29 @@ func NewDefaultHTTPClient(timeout time.Duration, rateLimitPerSecond float64) *De
 	}
 	return &DefaultHTTPClient{
 		Client:      &http.Client{Timeout: timeout},
+		HTTP1Client: &http.Client{Timeout: timeout, Transport: newHTTP1Transport()},
 		RateLimiter: NewRateLimiter(rateLimitPerSecond),
 	}
+}
+
+func (c *DefaultHTTPClient) resolveHTTPClient(preferHTTP1 bool) *http.Client {
+	if preferHTTP1 {
+		if c.HTTP1Client != nil {
+			return c.HTTP1Client
+		}
+		c.http1Once.Do(func() {
+			timeout := 20 * time.Second
+			if c.Client != nil && c.Client.Timeout > 0 {
+				timeout = c.Client.Timeout
+			}
+			c.HTTP1Client = &http.Client{Timeout: timeout, Transport: newHTTP1Transport()}
+		})
+		return c.HTTP1Client
+	}
+	if c.Client != nil {
+		return c.Client
+	}
+	return &http.Client{Timeout: 20 * time.Second}
 }
 
 func (c *DefaultHTTPClient) Send(ctx context.Context, req HTTPRequest) (*HTTPResponse, error) {
@@ -155,10 +193,7 @@ func (c *DefaultHTTPClient) Send(ctx context.Context, req HTTPRequest) (*HTTPRes
 		httpReq.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 	}
 
-	client := c.Client
-	if client == nil {
-		client = &http.Client{Timeout: 20 * time.Second}
-	}
+	client := c.resolveHTTPClient(req.PreferHTTP1)
 	resp, err := client.Do(httpReq)
 	if err != nil {
 		return nil, &HTTPError{URL: req.URL, Message: err.Error(), Cause: err}

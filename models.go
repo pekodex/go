@@ -32,24 +32,82 @@ func NormalizeMangaStatus(raw string) MangaStatus {
 	}
 }
 
+// ContentRating represents normalized maturity/content rating values.
+type ContentRating string
+
+const (
+	ContentRatingUnknown      ContentRating = ""
+	ContentRatingSafe         ContentRating = "SAFE"
+	ContentRatingSuggestive   ContentRating = "SUGGESTIVE"
+	ContentRatingErotica      ContentRating = "EROTICA"
+	ContentRatingPornographic ContentRating = "PORNOGRAPHIC"
+)
+
+// NormalizeContentRating maps raw content rating strings to a canonical ContentRating.
+func NormalizeContentRating(raw string) ContentRating {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "SAFE", "ALL", "EVERYONE", "G", "PG":
+		return ContentRatingSafe
+	case "SUGGESTIVE", "ECCHI", "TEEN", "PG-13":
+		return ContentRatingSuggestive
+	case "EROTICA", "MATURE", "18+", "R18", "ADULT":
+		return ContentRatingErotica
+	case "PORNOGRAPHIC", "HENTAI", "NSFW", "X", "EXPLICIT":
+		return ContentRatingPornographic
+	default:
+		return ContentRatingUnknown
+	}
+}
+
+// MangaDemographic represents normalized target magazine demographic values.
+type MangaDemographic string
+
+const (
+	DemographicUnknown MangaDemographic = ""
+	DemographicShounen MangaDemographic = "SHOUNEN"
+	DemographicShoujo  MangaDemographic = "SHOUJO"
+	DemographicSeinen  MangaDemographic = "SEINEN"
+	DemographicJosei   MangaDemographic = "JOSEI"
+)
+
+// NormalizeMangaDemographic maps raw demographic strings to a canonical MangaDemographic.
+func NormalizeMangaDemographic(raw string) MangaDemographic {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case "SHOUNEN", "SHONEN":
+		return DemographicShounen
+	case "SHOUJO", "SHOJO":
+		return DemographicShoujo
+	case "SEINEN":
+		return DemographicSeinen
+	case "JOSEI":
+		return DemographicJosei
+	default:
+		return DemographicUnknown
+	}
+}
+
 // Manga represents a normalized manga record returned by Pekodex operations.
 type Manga struct {
-	URL          string         `json:"url"`
-	ID           string         `json:"id,omitempty"`
-	Title        string         `json:"title"`
-	SourceID     string         `json:"sourceId"`
-	Language     string         `json:"language,omitempty"`
-	ThumbnailURL string         `json:"thumbnailUrl,omitempty"`
-	Synopsis     string         `json:"synopsis,omitempty"`
-	Authors      []string       `json:"authors,omitempty"`
-	Artists      []string       `json:"artists,omitempty"`
-	Genres       []string       `json:"genres,omitempty"`
-	AltTitles    []string       `json:"altTitles,omitempty"`
-	Status       MangaStatus    `json:"status"`
-	Rating       *float64       `json:"rating,omitempty"`
-	RatingCount  *int           `json:"ratingCount,omitempty"`
-	SourceURL    string         `json:"sourceUrl,omitempty"`
-	Memo         map[string]any `json:"memo,omitempty"`
+	URL                string           `json:"url"`
+	ID                 string           `json:"id,omitempty"`
+	Title              string           `json:"title"`
+	SourceID           string           `json:"sourceId"`
+	Language           string           `json:"language,omitempty"`
+	ThumbnailURL       string           `json:"thumbnailUrl,omitempty"`
+	Synopsis           string           `json:"synopsis,omitempty"`
+	Authors            []string         `json:"authors,omitempty"`
+	Artists            []string         `json:"artists,omitempty"`
+	Genres             []string         `json:"genres,omitempty"`
+	AltTitles          []string         `json:"altTitles,omitempty"`
+	Status             MangaStatus      `json:"status"`
+	ContentRating      ContentRating    `json:"contentRating,omitempty"`
+	Demographic        MangaDemographic `json:"demographic,omitempty"`
+	OriginalLanguage   string           `json:"originalLanguage,omitempty"`
+	AvailableLanguages []string         `json:"availableLanguages,omitempty"`
+	Rating             *float64         `json:"rating,omitempty"`
+	RatingCount        *int             `json:"ratingCount,omitempty"`
+	SourceURL          string           `json:"sourceUrl,omitempty"`
+	Memo               map[string]any   `json:"memo,omitempty"`
 }
 
 func (m Manga) ToContextMap() map[string]any {

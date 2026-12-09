@@ -438,6 +438,7 @@ func (s *Source) sendOpRequest(ctx context.Context, op *OperationSpec, targetURL
 		Body:                  renderedBody,
 		BodyType:              bodyType,
 		StrictJSONContentType: s.Manifest.HTTP.StrictJSONContentType,
+		PreferHTTP1:           s.Manifest.HTTP.PreferHTTP1,
 	})
 }
 
@@ -463,6 +464,7 @@ func (s *Source) fireAndForget(spec *FireAndForgetSpec, evalCtx map[string]any) 
 		Body:                  renderedBody,
 		BodyType:              spec.BodyType,
 		StrictJSONContentType: s.Manifest.HTTP.StrictJSONContentType,
+		PreferHTTP1:           s.Manifest.HTTP.PreferHTTP1,
 	})
 }
 
@@ -596,7 +598,11 @@ func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[str
 	listCtx := mergeCtx(evalCtx, map[string]any{"doc": decoded})
 	var items []any
 	if op.Items != "" {
-		items = EvalJSONPathList(decoded, op.Items)
+		itemsExpr := op.Items
+		if strings.Contains(itemsExpr, "{{") {
+			itemsExpr = strings.TrimSpace(toString(RenderTemplate(itemsExpr, listCtx, decoded)))
+		}
+		items = EvalJSONPathList(decoded, itemsExpr)
 	} else if arr, ok := decoded.([]any); ok {
 		items = arr
 	} else if decoded != nil {
@@ -889,9 +895,11 @@ func (s *Source) buildManga(fields map[string]any, language string, fallback *Ma
 		}
 		return fb
 	}
-	var fbURL, fbID, fbTitle, fbThumb, fbSyn string
-	var fbAuthors, fbArtists, fbGenres, fbAlt []string
+	var fbURL, fbID, fbTitle, fbThumb, fbSyn, fbOrigLang string
+	var fbAuthors, fbArtists, fbGenres, fbAlt, fbAvailLangs []string
 	fbStatus := StatusUnknown
+	fbContentRating := ContentRatingUnknown
+	fbDemographic := DemographicUnknown
 	var fbRating *float64
 	var fbRatingCount *int
 	if fallback != nil {
@@ -900,6 +908,10 @@ func (s *Source) buildManga(fields map[string]any, language string, fallback *Ma
 		fbAuthors, fbArtists = fallback.Authors, fallback.Artists
 		fbGenres, fbAlt = fallback.Genres, fallback.AltTitles
 		fbStatus = fallback.Status
+		fbContentRating = fallback.ContentRating
+		fbDemographic = fallback.Demographic
+		fbOrigLang = fallback.OriginalLanguage
+		fbAvailLangs = fallback.AvailableLanguages
 		fbRating, fbRatingCount = fallback.Rating, fallback.RatingCount
 	}
 
@@ -928,6 +940,23 @@ func (s *Source) buildManga(fields map[string]any, language string, fallback *Ma
 	if sr := strings.TrimSpace(toString(fields["status"])); sr != "" {
 		status = NormalizeMangaStatus(sr)
 	}
+	contentRating := fbContentRating
+	if cr := strings.TrimSpace(toString(fields["contentRating"])); cr != "" {
+		if normalized := NormalizeContentRating(cr); normalized != ContentRatingUnknown {
+			contentRating = normalized
+		}
+	}
+	demographic := fbDemographic
+	if dm := strings.TrimSpace(toString(fields["demographic"])); dm != "" {
+		if normalized := NormalizeMangaDemographic(dm); normalized != DemographicUnknown {
+			demographic = normalized
+		}
+	}
+	origLang := pickStr("originalLanguage", fbOrigLang)
+	availLangs := toStringSlice(fields["availableLanguages"])
+	if len(availLangs) == 0 {
+		availLangs = fbAvailLangs
+	}
 	rating := fbRating
 	if rf, ok := toFloat(fields["rating"]); ok {
 		rating = &rf
@@ -939,21 +968,25 @@ func (s *Source) buildManga(fields map[string]any, language string, fallback *Ma
 	}
 
 	m := Manga{
-		URL:          pickStr("url", fbURL),
-		ID:           id,
-		Title:        pickStr("title", fbTitle),
-		SourceID:     s.Manifest.ID,
-		Language:     language,
-		ThumbnailURL: pickStr("thumbnailUrl", fbThumb),
-		Synopsis:     synopsis,
-		Authors:      authors,
-		Artists:      artists,
-		Genres:       genres,
-		AltTitles:    altTitles,
-		Status:       status,
-		Rating:       rating,
-		RatingCount:  ratingCount,
-		Memo:         memo,
+		URL:                pickStr("url", fbURL),
+		ID:                 id,
+		Title:              pickStr("title", fbTitle),
+		SourceID:           s.Manifest.ID,
+		Language:           language,
+		ThumbnailURL:       pickStr("thumbnailUrl", fbThumb),
+		Synopsis:           synopsis,
+		Authors:            authors,
+		Artists:            artists,
+		Genres:             genres,
+		AltTitles:          altTitles,
+		Status:             status,
+		ContentRating:      contentRating,
+		Demographic:        demographic,
+		OriginalLanguage:   origLang,
+		AvailableLanguages: availLangs,
+		Rating:             rating,
+		RatingCount:        ratingCount,
+		Memo:               memo,
 	}
 	if su := strings.TrimSpace(toString(fields["sourceUrl"])); su != "" {
 		m.SourceURL = su

@@ -53,6 +53,7 @@ func (m *SourceManifest) ResolveSiteLanguages(language string) []string {
 type HTTPConfig struct {
 	Headers               map[string]string `json:"headers,omitempty"`
 	StrictJSONContentType bool              `json:"strictJsonContentType,omitempty"`
+	PreferHTTP1           bool              `json:"preferHttp1,omitempty"`
 	RateLimitPerSecond    float64           `json:"rateLimitPerSecond,omitempty"`
 	TimeoutSeconds        int               `json:"timeoutSeconds,omitempty"`
 }
