@@ -1,0 +1,50 @@
+# Pekodex Go (`go`)
+
+Official Go runtime, single-binary CLI (`pekodex`), and Model Context Protocol (MCP) server for the [**Pekodex v1**](https://github.com/pekodex/spec) declarative manga scraping engine.
+
+## Packages
+
+- `github.com/pekodex/go` — Core declarative engine (`SourceManifest`, `Source`, recursive `extends` preset inheritance, JSONPath, HTML/CSS extraction via `goquery`, template expressions, transforms, per-host rate limiting, WAF detection, automatic chapter pagination, and static manifest validator).
+- `github.com/pekodex/go/tools` — Site inspector (`InspectSite`), selector/JSONPath prober (`ProbeURL`), chained live verifier (`TestFileLive`), multisrc generator (`GenerateMultisrc`), and Markdown doc generator (`GenerateForFile`).
+- `github.com/pekodex/go/mcp` — Stdio JSON-RPC 2.0 MCP server exposing `pekodex_inspect_site`, `pekodex_probe_url`, `pekodex_validate_manifest`, `pekodex_test_source_live`, `pekodex_list_presets`, and `pekodex_generate_source_doc`.
+- `github.com/pekodex/go/cmd/pekodex` — Official CLI binary.
+
+## Install CLI
+
+```bash
+go install github.com/pekodex/go/cmd/pekodex@latest
+```
+
+## CLI Usage
+
+```bash
+pekodex validate ../sources/sources
+pekodex generate --health ../sources/data/sources-health.json --out ../sources/sources/generated
+pekodex inspect https://example-scan.com
+pekodex probe https://example-scan.com --expr "div.bsx a::attr(href)" --type html
+pekodex test-live ../sources/sources/mangaball.json --lang pt-BR
+pekodex doc ../sources/sources/mangaball.json --out docs/mangaball.md
+pekodex mcp --sources-dir ../sources/sources
+```
+
+## Library Example
+
+```go
+manifest, err := pekodex.LoadFile("sources/mangaball.json", "sources")
+if err != nil {
+    log.Fatal(err)
+}
+src := pekodex.NewSource(manifest, nil, "pt-BR")
+page, err := src.Popular(ctx, 1, "pt-BR")
+```
+
+## Testing & Conformance
+
+```bash
+go vet ./...
+PEKODEX_SPEC_DIR=../spec go test -race -v ./...
+```
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE).
