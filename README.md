@@ -1,6 +1,23 @@
-# Pekodex Go (`go`)
+<div align="center">
+  <img src="assets/logo.png" alt="Pekodex Go" width="140" />
 
-Official Go runtime, single-binary CLI (`pekodex`), and Model Context Protocol (MCP) server for the [**Pekodex v1**](https://github.com/pekodex/spec) declarative manga scraping engine.
+  <h1>Pekodex Go</h1>
+
+  <p><strong>Official Go runtime, single-binary CLI, and MCP server for the Pekodex v1 declarative manga scraping engine.</strong></p>
+
+  <p>
+    <a href="https://pkg.go.dev/github.com/pekodex/go"><img src="https://img.shields.io/badge/Go-Reference-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Reference" /></a>
+    <a href="https://github.com/pekodex/spec"><img src="https://img.shields.io/badge/Pekodex-v1-2EA44F?style=flat-square" alt="Pekodex v1" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+  </p>
+
+  <p>
+    <a href="https://github.com/pekodex/spec">Spec</a> ·
+    <a href="https://github.com/pekodex/sources">Sources</a> ·
+    <a href="https://github.com/pekodex/go"><strong>Go</strong></a> ·
+    <a href="https://github.com/pekodex/dart">Dart</a>
+  </p>
+</div>
 
 ## Packages
 
@@ -45,6 +62,19 @@ go vet ./...
 PEKODEX_SPEC_DIR=../spec go test -race -v ./...
 ```
 
+## Ecosystem
+
+| Repository | Description |
+| --- | --- |
+| [`pekodex/spec`](https://github.com/pekodex/spec) | Language-agnostic specification, JSON Schema & Golden Conformance Suite |
+| [`pekodex/sources`](https://github.com/pekodex/sources) | Official catalog of declarative source manifests, presets & AI tooling |
+| [`pekodex/go`](https://github.com/pekodex/go) | Official Go runtime, single-binary `pekodex` CLI & MCP server |
+| [`pekodex/dart`](https://github.com/pekodex/dart) | Official pure-Dart runtime, `peko` CLI & MCP server for Flutter and Dart |
+
 ## License
 
 MIT — see [`LICENSE`](./LICENSE).
+
+<div align="center">
+  <sub>Part of the <a href="https://github.com/pekodex"><strong>Pekodex</strong></a> ecosystem · Built for Kiwi Mangá</sub>
+</div>
