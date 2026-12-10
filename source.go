@@ -69,11 +69,11 @@ func (s *Source) Details(ctx context.Context, manga Manga, language string) (Man
 	lang := s.resolveLanguage(language, manga.Language)
 	evalCtx := s.baseContext(lang, nil, map[string]any{"manga": manga.ToContextMap()})
 
-	resp, err := s.executeRequest(ctx, op, evalCtx)
+	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, op, evalCtx)
 	if err != nil {
 		return Manga{}, err
 	}
-	extracted, err := s.extractSingleObject(op, resp.Body, evalCtx)
+	extracted, err := s.extractSingleObject(op, resp.Body, evalCtx, reqOrigin)
 	if err != nil {
 		return Manga{}, err
 	}
@@ -142,16 +142,17 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 		})
 
 		var resp *HTTPResponse
+		var reqOrigin string
 		if nextURL != "" {
-			resp, err = s.executeRequestToURL(ctx, op, nextURL, evalCtx)
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, nextURL, evalCtx)
 		} else {
-			resp, err = s.executeRequest(ctx, op, evalCtx)
+			resp, reqOrigin, err = s.executeRequestWithOrigin(ctx, op, evalCtx)
 		}
 		if err != nil {
 			return nil, err
 		}
 
-		rawItems, err := s.extractItemList(op, resp.Body, evalCtx)
+		rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
 		if err != nil {
 			return nil, err
 		}
@@ -180,7 +181,7 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 			break
 		}
 
-		nextLink, hasLinkRule := s.resolveNextPageURL(pag, resp.Body)
+		nextLink, hasLinkRule := s.resolveNextPageURL(pag, resp.Body, reqOrigin)
 		if hasLinkRule {
 			if nextLink == "" || nextLink == nextURL {
 				break
@@ -208,32 +209,110 @@ func (s *Source) Pages(ctx context.Context, chapter Chapter, language string) ([
 		return nil, err
 	}
 	lang := s.resolveLanguage(language, chapter.Language)
-	evalCtx := s.baseContext(lang, nil, map[string]any{"chapter": chapter.ToContextMap()})
 
-	resp, err := s.executeRequest(ctx, op, evalCtx)
-	if err != nil {
-		return nil, err
-	}
-	rawItems, err := s.extractItemList(op, resp.Body, evalCtx)
-	if err != nil {
-		return nil, err
+	pag := op.Pagination
+	maxPages := 1
+	page := 1
+	if pag != nil && pag.Enabled {
+		maxPages = pag.MaxPages
+		if maxPages < 1 {
+			maxPages = 1
+		}
+		if maxPages > 200 {
+			maxPages = 200
+		}
+		page = pag.StartPage
 	}
 
-	pages := make([]Page, 0, len(rawItems))
-	for _, fields := range rawItems {
-		imgURL := strings.TrimSpace(toString(fields["imageUrl"]))
-		if imgURL == "" {
+	var nextURL string
+	visitedReqURLs := map[string]bool{}
+	seenImages := map[string]bool{}
+	var pages []Page
+	var lastEvalCtx map[string]any
+
+	for fetched := 0; fetched < maxPages; fetched++ {
+		offset := 0
+		if pag != nil && pag.PageSize > 0 {
+			offset = (page - pag.StartPage) * pag.PageSize
+		}
+		evalCtx := s.baseContext(lang, nil, map[string]any{
+			"chapter": chapter.ToContextMap(),
+			"page":    page,
+			"offset":  offset,
+			"nextUrl": nextURL,
+		})
+		lastEvalCtx = evalCtx
+
+		var resp *HTTPResponse
+		var reqOrigin string
+		var reqURL string
+		if nextURL != "" {
+			reqURL = nextURL
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, nextURL, evalCtx)
+		} else {
+			reqURL, err = s.buildURL(op.Path, op.Query, evalCtx)
+			if err != nil {
+				return nil, err
+			}
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, reqURL, evalCtx)
+		}
+		if err != nil {
+			return nil, err
+		}
+		visitedReqURLs[reqURL] = true
+
+		rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
+		if err != nil {
+			return nil, err
+		}
+
+		addedThisPage := 0
+		for _, fields := range rawItems {
+			imgURL := strings.TrimSpace(toString(fields["imageUrl"]))
+			if imgURL == "" || seenImages[imgURL] {
+				continue
+			}
+			seenImages[imgURL] = true
+			pages = append(pages, Page{
+				Index:    len(pages),
+				ImageURL: imgURL,
+				Headers:  s.ImageHeadersFor(imgURL),
+			})
+			addedThisPage++
+		}
+
+		if pag == nil || !pag.Enabled {
+			break
+		}
+		if len(rawItems) == 0 || addedThisPage == 0 {
+			break
+		}
+
+		nextLink, hasLinkRule := s.resolveNextPageURL(pag, resp.Body, reqOrigin)
+		if hasLinkRule {
+			if nextLink == "" || nextLink == nextURL || visitedReqURLs[nextLink] {
+				break
+			}
+			nextURL = nextLink
+			page++
 			continue
 		}
-		pages = append(pages, Page{
-			Index:    len(pages),
-			ImageURL: imgURL,
-			Headers:  s.ImageHeadersFor(imgURL),
-		})
+
+		if !s.evalPaginationHasNext(op, pag, resp.Body, evalCtx) {
+			break
+		}
+		page++
 	}
 
-	if op.AfterFireAndForget != nil {
-		go s.fireAndForget(op.AfterFireAndForget, evalCtx)
+	if op.ReverseItems {
+		slices.Reverse(pages)
+		for i := range pages {
+			pages[i].Index = i
+		}
+	}
+
+	if op.AfterFireAndForget != nil && lastEvalCtx != nil {
+		go s.fireAndForget(op.AfterFireAndForget, lastEvalCtx)
 	}
 	return pages, nil
 }
@@ -304,11 +383,11 @@ func (s *Source) runMangaListOp(ctx context.Context, opName, query string, opts 
 	}
 
 	evalCtx := s.baseContext(lang, opts.Preferences, extra)
-	resp, err := s.executeRequest(ctx, op, evalCtx)
+	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, op, evalCtx)
 	if err != nil {
 		return nil, err
 	}
-	rawItems, err := s.extractItemList(op, resp.Body, evalCtx)
+	rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
 	if err != nil {
 		return nil, err
 	}
@@ -399,15 +478,16 @@ func (s *Source) requireOp(name string) (*OperationSpec, error) {
 	return op, nil
 }
 
-func (s *Source) executeRequest(ctx context.Context, op *OperationSpec, evalCtx map[string]any) (*HTTPResponse, error) {
+func (s *Source) executeRequestWithOrigin(ctx context.Context, op *OperationSpec, evalCtx map[string]any) (*HTTPResponse, string, error) {
 	targetURL, err := s.buildURL(op.Path, op.Query, evalCtx)
 	if err != nil {
-		return nil, err
+		return nil, s.Manifest.BaseURL, err
 	}
-	return s.sendOpRequest(ctx, op, targetURL, evalCtx)
+	resp, err := s.sendOpRequest(ctx, op, targetURL, evalCtx)
+	return resp, requestOrigin(targetURL, s.Manifest.BaseURL), err
 }
 
-func (s *Source) executeRequestToURL(ctx context.Context, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, error) {
+func (s *Source) executeRequestToURLWithOrigin(ctx context.Context, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, string, error) {
 	full := targetURL
 	if !strings.HasPrefix(full, "http://") && !strings.HasPrefix(full, "https://") {
 		if !strings.HasPrefix(full, "/") {
@@ -415,7 +495,16 @@ func (s *Source) executeRequestToURL(ctx context.Context, op *OperationSpec, tar
 		}
 		full = s.Manifest.BaseURL + full
 	}
-	return s.sendOpRequest(ctx, op, full, evalCtx)
+	resp, err := s.sendOpRequest(ctx, op, full, evalCtx)
+	return resp, requestOrigin(full, s.Manifest.BaseURL), err
+}
+
+func requestOrigin(rawURL, fallback string) string {
+	u, err := url.Parse(rawURL)
+	if err == nil && u.Scheme != "" && u.Host != "" {
+		return u.Scheme + "://" + u.Host
+	}
+	return fallback
 }
 
 func (s *Source) sendOpRequest(ctx context.Context, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, error) {
@@ -570,7 +659,7 @@ func renderBody(body any, evalCtx map[string]any) any {
 	}
 }
 
-func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[string]any) ([]map[string]any, error) {
+func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[string]any, baseURL string) ([]map[string]any, error) {
 	if op.ResponseType == "html" {
 		doc, err := ParseHTMLDocument(body)
 		if err != nil {
@@ -579,7 +668,7 @@ func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[str
 		elements := SelectHTMLElements(doc.Selection, op.Items)
 		out := make([]map[string]any, 0, len(elements))
 		for _, el := range elements {
-			mapped := s.mapHTMLNode(el, op.Map, evalCtx)
+			mapped := s.mapHTMLNode(el, op.Map, evalCtx, baseURL)
 			if op.Filter != "" {
 				merged := mergeCtx(evalCtx, mapped)
 				if !EvalBool(op.Filter, merged, mapped) {
@@ -620,12 +709,12 @@ func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[str
 				continue
 			}
 		}
-		out = append(out, s.mapJSONNode(item, op.Map, listCtx))
+		out = append(out, s.mapJSONNode(item, op.Map, listCtx, baseURL))
 	}
 	return out, nil
 }
 
-func (s *Source) extractSingleObject(op *OperationSpec, body string, evalCtx map[string]any) (map[string]any, error) {
+func (s *Source) extractSingleObject(op *OperationSpec, body string, evalCtx map[string]any, baseURL string) (map[string]any, error) {
 	if op.ResponseType == "html" {
 		doc, err := ParseHTMLDocument(body)
 		if err != nil {
@@ -637,7 +726,7 @@ func (s *Source) extractSingleObject(op *OperationSpec, body string, evalCtx map
 				target = els[0]
 			}
 		}
-		return s.mapHTMLNode(target, op.Map, evalCtx), nil
+		return s.mapHTMLNode(target, op.Map, evalCtx, baseURL), nil
 	}
 
 	var decoded any
@@ -651,22 +740,22 @@ func (s *Source) extractSingleObject(op *OperationSpec, body string, evalCtx map
 	if rootNode == nil {
 		return nil, nil
 	}
-	return s.mapJSONNode(rootNode, op.Map, evalCtx), nil
+	return s.mapJSONNode(rootNode, op.Map, evalCtx, baseURL), nil
 }
 
-func (s *Source) mapJSONNode(node any, mapSpec map[string]any, evalCtx map[string]any) map[string]any {
+func (s *Source) mapJSONNode(node any, mapSpec map[string]any, evalCtx map[string]any, baseURL string) map[string]any {
 	itemCtx := evalCtx
 	if m, ok := node.(map[string]any); ok {
 		itemCtx = mergeCtx(evalCtx, m)
 	}
 	result := make(map[string]any, len(mapSpec))
 	for k, spec := range mapSpec {
-		result[k] = s.resolveJSONField(node, spec, itemCtx)
+		result[k] = s.resolveJSONField(node, spec, itemCtx, baseURL)
 	}
 	return result
 }
 
-func (s *Source) resolveJSONField(node any, spec any, itemCtx map[string]any) any {
+func (s *Source) resolveJSONField(node any, spec any, itemCtx map[string]any, baseURL string) any {
 	if spec == nil {
 		return nil
 	}
@@ -679,25 +768,25 @@ func (s *Source) resolveJSONField(node any, spec any, itemCtx map[string]any) an
 	}
 	if coalesce, ok := m["coalesce"].([]any); ok {
 		for _, cand := range coalesce {
-			v := s.resolveJSONField(node, cand, itemCtx)
+			v := s.resolveJSONField(node, cand, itemCtx, baseURL)
 			if !isBlank(v) {
-				return s.applyFieldPost(v, m)
+				return s.applyFieldPost(v, m, baseURL)
 			}
 		}
 		return m["default"]
 	}
 	if tpl, ok := m["template"].(string); ok {
 		rendered := RenderTemplate(tpl, itemCtx, node)
-		return s.applyFieldPost(rendered, m)
+		return s.applyFieldPost(rendered, m, baseURL)
 	}
 	var raw any
 	if p, ok := m["path"].(string); ok {
 		raw = EvalJSONPath(node, p)
 	}
-	return s.applyFieldPost(raw, m)
+	return s.applyFieldPost(raw, m, baseURL)
 }
 
-func (s *Source) mapHTMLNode(sel *goquery.Selection, mapSpec map[string]any, evalCtx map[string]any) map[string]any {
+func (s *Source) mapHTMLNode(sel *goquery.Selection, mapSpec map[string]any, evalCtx map[string]any, baseURL string) map[string]any {
 	result := make(map[string]any, len(mapSpec))
 	type deferred struct {
 		key  string
@@ -711,19 +800,19 @@ func (s *Source) mapHTMLNode(sel *goquery.Selection, mapSpec map[string]any, eva
 				continue
 			}
 		}
-		result[k] = s.resolveHTMLField(sel, spec)
+		result[k] = s.resolveHTMLField(sel, spec, baseURL)
 	}
 	if len(templates) > 0 {
 		itemCtx := mergeCtx(evalCtx, result)
 		for _, d := range templates {
 			rendered := RenderTemplate(d.spec["template"].(string), itemCtx, result)
-			result[d.key] = s.applyFieldPost(rendered, d.spec)
+			result[d.key] = s.applyFieldPost(rendered, d.spec, baseURL)
 		}
 	}
 	return result
 }
 
-func (s *Source) resolveHTMLField(sel *goquery.Selection, spec any) any {
+func (s *Source) resolveHTMLField(sel *goquery.Selection, spec any, baseURL string) any {
 	if spec == nil {
 		return nil
 	}
@@ -736,9 +825,9 @@ func (s *Source) resolveHTMLField(sel *goquery.Selection, spec any) any {
 	}
 	if coalesce, ok := m["coalesce"].([]any); ok {
 		for _, cand := range coalesce {
-			v := s.resolveHTMLField(sel, cand)
+			v := s.resolveHTMLField(sel, cand, baseURL)
 			if !isBlank(v) {
-				return s.applyFieldPost(v, m)
+				return s.applyFieldPost(v, m, baseURL)
 			}
 		}
 		return m["default"]
@@ -753,11 +842,14 @@ func (s *Source) resolveHTMLField(sel *goquery.Selection, spec any) any {
 	} else {
 		raw = ExtractHTMLValue(sel, selector)
 	}
-	return s.applyFieldPost(raw, m)
+	return s.applyFieldPost(raw, m, baseURL)
 }
 
-func (s *Source) applyFieldPost(val any, spec map[string]any) any {
+func (s *Source) applyFieldPost(val any, spec map[string]any, baseURL string) any {
 	cur := val
+	if baseURL == "" {
+		baseURL = s.Manifest.BaseURL
+	}
 	if rawSteps, ok := spec["transforms"].([]any); ok {
 		steps := make([]map[string]any, 0, len(rawSteps))
 		for _, st := range rawSteps {
@@ -765,14 +857,14 @@ func (s *Source) applyFieldPost(val any, spec map[string]any) any {
 				steps = append(steps, sm)
 			}
 		}
-		cur = ApplyTransforms(cur, steps, s.Manifest.BaseURL)
+		cur = ApplyTransforms(cur, steps, baseURL)
 	}
 	if mv, ok := spec["mapValues"].(map[string]any); ok {
 		step := map[string]any{"op": "mapValues", "values": mv}
 		if def, hasDef := spec["default"]; hasDef {
 			step["default"] = def
 		}
-		cur = ApplyTransform(cur, step, s.Manifest.BaseURL)
+		cur = ApplyTransform(cur, step, baseURL)
 	}
 	if cur == nil {
 		if def, hasDef := spec["default"]; hasDef {
@@ -832,7 +924,10 @@ func (s *Source) evalPaginationHasNext(op *OperationSpec, pag *PaginationSpec, b
 	return EvalBool(expr, evalCtx, decoded)
 }
 
-func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string) (string, bool) {
+func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string, baseURL string) (string, bool) {
+	if baseURL == "" {
+		baseURL = s.Manifest.BaseURL
+	}
 	if pag.NextURLSelector != "" {
 		doc, err := ParseHTMLDocument(body)
 		if err != nil {
@@ -842,7 +937,7 @@ func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string) (string, b
 		if raw == "" {
 			return "", true
 		}
-		return resolveURL(s.Manifest.BaseURL, raw), true
+		return resolveURL(baseURL, raw), true
 	}
 	if pag.NextURLPath != "" {
 		var decoded any
@@ -853,7 +948,7 @@ func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string) (string, b
 		if raw == "" {
 			return "", true
 		}
-		return resolveURL(s.Manifest.BaseURL, raw), true
+		return resolveURL(baseURL, raw), true
 	}
 	return "", false
 }
@@ -878,15 +973,31 @@ func (s *Source) extractNextCursor(op *OperationSpec, body string) string {
 
 func (s *Source) buildManga(fields map[string]any, language string, fallback *Manga) Manga {
 	memo := map[string]any{}
+	externalIDs := map[string]string{}
 	if fallback != nil {
 		for k, v := range fallback.Memo {
 			memo[k] = v
+		}
+		for k, v := range fallback.ExternalIDs {
+			externalIDs[k] = v
 		}
 	}
 	for k, v := range fields {
 		if strings.HasPrefix(k, "memo.") && v != nil {
 			memo[strings.TrimPrefix(k, "memo.")] = v
+		} else if strings.HasPrefix(k, "externalIds.") && v != nil {
+			ns := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(k, "externalIds.")))
+			val := strings.TrimSpace(toString(v))
+			if ns != "" && val != "" {
+				externalIDs[ns] = val
+			}
 		}
+	}
+	for k, v := range toStringMap(fields["externalIds"]) {
+		externalIDs[k] = v
+	}
+	if len(externalIDs) == 0 {
+		externalIDs = nil
 	}
 
 	pickStr := func(key string, fb string) string {
@@ -986,6 +1097,7 @@ func (s *Source) buildManga(fields map[string]any, language string, fallback *Ma
 		AvailableLanguages: availLangs,
 		Rating:             rating,
 		RatingCount:        ratingCount,
+		ExternalIDs:        externalIDs,
 		Memo:               memo,
 	}
 	if su := strings.TrimSpace(toString(fields["sourceUrl"])); su != "" {

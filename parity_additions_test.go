@@ -226,9 +226,46 @@ func TestMangaDexDataSaverAndUniversalFields(t *testing.T) {
 	}
 	var decoded map[string]any
 	_ = json.Unmarshal(rawJSON, &decoded)
-	for _, k := range []string{"contentRating", "demographic", "originalLanguage", "availableLanguages"} {
+	for _, k := range []string{"contentRating", "demographic", "originalLanguage", "availableLanguages", "externalIds"} {
 		if _, exists := decoded[k]; exists {
 			t.Fatalf("expected %q to be omitted from JSON when empty, got %s", k, string(rawJSON))
 		}
+	}
+}
+
+func TestMangaDexExternalIDs(t *testing.T) {
+	manifestPath := filepath.Join("..", "sources", "sources", "mangadex.json")
+	manifest, err := pekodex.LoadFile(manifestPath, "")
+	if err != nil {
+		t.Fatalf("LoadFile(mangadex.json): %v", err)
+	}
+	client := &captureHTTPClient{
+		handler: func(req pekodex.HTTPRequest) (*pekodex.HTTPResponse, error) {
+			return &pekodex.HTTPResponse{
+				StatusCode: 200,
+				Headers:    map[string]string{"content-type": "application/json"},
+				FinalURL:   req.URL,
+				Body: `{
+					"data": {
+						"id": "md-uuid-1",
+						"attributes": {
+							"title": {"en": "Frieren"},
+							"status": "ongoing",
+							"links": {"al": "118586", "mal": "126287", "mu": "165944", "kt": "56674"}
+						},
+						"relationships": []
+					}
+				}`,
+			}, nil
+		},
+	}
+	src := pekodex.NewSource(manifest, client, "pt-BR")
+	manga, err := src.Details(context.Background(), pekodex.Manga{URL: "md-uuid-1", ID: "md-uuid-1"}, "pt-BR")
+	if err != nil {
+		t.Fatalf("Details failed: %v", err)
+	}
+	want := map[string]string{"al": "118586", "mal": "126287", "mu": "165944", "kt": "56674"}
+	if !reflect.DeepEqual(manga.ExternalIDs, want) {
+		t.Fatalf("ExternalIDs: got %v, want %v", manga.ExternalIDs, want)
 	}
 }

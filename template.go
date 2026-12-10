@@ -3,6 +3,7 @@ package pekodex
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -195,7 +196,7 @@ func evalExpr(expr string, ctx map[string]any, root any) any {
 	// 11. Literals
 	if (strings.HasPrefix(s, "'") && strings.HasSuffix(s, "'")) ||
 		(strings.HasPrefix(s, `"`) && strings.HasSuffix(s, `"`)) {
-		return s[1 : len(s)-1]
+		return unescapeTemplateString(s[1 : len(s)-1])
 	}
 	switch s {
 	case "true":
@@ -277,6 +278,33 @@ func applyPipe(val any, stage string, ctx map[string]any, root any) any {
 		return val
 	case "stripZero":
 		return stripTrailingZero(val)
+	case "lower", "lowercase":
+		if val == nil {
+			return ""
+		}
+		return strings.ToLower(toString(val))
+	case "upper", "uppercase":
+		if val == nil {
+			return ""
+		}
+		return strings.ToUpper(toString(val))
+	case "regexReplace":
+		if val == nil || len(args) == 0 {
+			return val
+		}
+		pattern := toString(evalExpr(args[0], ctx, root))
+		if pattern == "" {
+			return val
+		}
+		replacement := ""
+		if len(args) > 1 {
+			replacement = toString(evalExpr(args[1], ctx, root))
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return val
+		}
+		return re.ReplaceAllString(toString(val), replacement)
 	}
 	return val
 }
@@ -296,6 +324,10 @@ func callFunction(name string, rawArgs []string, ctx map[string]any, root any) a
 		return isBlank(evalArg(0))
 	case "trim":
 		return strings.TrimSpace(toString(evalArg(0)))
+	case "lower":
+		return strings.ToLower(toString(evalArg(0)))
+	case "upper":
+		return strings.ToUpper(toString(evalArg(0)))
 	case "stripZero":
 		return stripTrailingZero(evalArg(0))
 	case "contains":
@@ -482,6 +514,32 @@ func toFloat(v any) (float64, bool) {
 	default:
 		return 0, false
 	}
+}
+
+func toStringMap(v any) map[string]string {
+	out := map[string]string{}
+	switch m := v.(type) {
+	case map[string]string:
+		for k, val := range m {
+			nk := strings.ToLower(strings.TrimSpace(k))
+			nv := strings.TrimSpace(val)
+			if nk != "" && nv != "" {
+				out[nk] = nv
+			}
+		}
+	case map[string]any:
+		for k, val := range m {
+			if val == nil {
+				continue
+			}
+			nk := strings.ToLower(strings.TrimSpace(k))
+			nv := strings.TrimSpace(toString(val))
+			if nk != "" && nv != "" {
+				out[nk] = nv
+			}
+		}
+	}
+	return out
 }
 
 func toStringSlice(v any) []string {
@@ -852,4 +910,15 @@ func isIdentifier(s string) bool {
 		}
 	}
 	return true
+}
+
+func unescapeTemplateString(s string) string {
+	r := strings.NewReplacer(
+		`\n`, "\n",
+		`\t`, "\t",
+		`\"`, `"`,
+		`\'`, `'`,
+		`\\`, `\`,
+	)
+	return r.Replace(s)
 }

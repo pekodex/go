@@ -104,16 +104,21 @@ type Manga struct {
 	Demographic        MangaDemographic `json:"demographic,omitempty"`
 	OriginalLanguage   string           `json:"originalLanguage,omitempty"`
 	AvailableLanguages []string         `json:"availableLanguages,omitempty"`
-	Rating             *float64         `json:"rating,omitempty"`
-	RatingCount        *int             `json:"ratingCount,omitempty"`
-	SourceURL          string           `json:"sourceUrl,omitempty"`
-	Memo               map[string]any   `json:"memo,omitempty"`
+	Rating             *float64          `json:"rating,omitempty"`
+	RatingCount        *int              `json:"ratingCount,omitempty"`
+	SourceURL          string            `json:"sourceUrl,omitempty"`
+	ExternalIDs        map[string]string `json:"externalIds,omitempty"`
+	Memo               map[string]any    `json:"memo,omitempty"`
 }
 
 func (m Manga) ToContextMap() map[string]any {
 	memo := map[string]any{}
 	for k, v := range m.Memo {
 		memo[k] = v
+	}
+	ext := map[string]string{}
+	for k, v := range m.ExternalIDs {
+		ext[k] = v
 	}
 	return map[string]any{
 		"url":          m.URL,
@@ -123,6 +128,7 @@ func (m Manga) ToContextMap() map[string]any {
 		"language":     m.Language,
 		"thumbnailUrl": m.ThumbnailURL,
 		"sourceUrl":    m.SourceURL,
+		"externalIds":  ext,
 		"memo":         memo,
 	}
 }
