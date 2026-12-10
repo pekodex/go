@@ -1,3 +1,4 @@
+<!-- pekodex:header:start -->
 <div align="center">
   <img src="assets/logo.png" alt="Pekodex Go" width="140" />
 
@@ -7,6 +8,7 @@
 
   <p>
     <a href="https://pkg.go.dev/github.com/pekodex/go"><img src="https://img.shields.io/badge/Go-Reference-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go Reference" /></a>
+    <a href="https://github.com/pekodex/go/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/pekodex/go/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
     <a href="https://github.com/pekodex/spec"><img src="https://img.shields.io/badge/Pekodex-v1-2EA44F?style=flat-square" alt="Pekodex v1" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
   </p>
@@ -18,6 +20,7 @@
     <a href="https://github.com/pekodex/dart">Dart</a>
   </p>
 </div>
+<!-- pekodex:header:end -->
 
 ## Packages
 
@@ -62,6 +65,7 @@ go vet ./...
 PEKODEX_SPEC_DIR=../spec go test -race -v ./...
 ```
 
+<!-- pekodex:footer:start -->
 ## Ecosystem
 
 | Repository | Description |
@@ -78,3 +82,4 @@ MIT — see [`LICENSE`](./LICENSE).
 <div align="center">
   <sub>Part of the <a href="https://github.com/pekodex"><strong>Pekodex</strong></a> ecosystem · Built for Kiwi Mangá</sub>
 </div>
+<!-- pekodex:footer:end -->

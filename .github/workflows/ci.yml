@@ -20,6 +20,9 @@ jobs:
           repository: pekodex/spec
           path: spec
 
+      - name: Verify README header/footer
+        run: python3 spec/scripts/sync_readmes.py --check --repo go --readme go/README.md
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
