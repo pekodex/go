@@ -9,8 +9,7 @@ import (
 )
 
 var (
-	numberRe   = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
-	relativeRe = regexp.MustCompile(`(?i)(\d+)\s*(second|sec|min|minute|hour|hr|day|week|month|year)`)
+	numberRe = regexp.MustCompile(`-?\d+(?:\.\d+)?`)
 )
 
 // ApplyTransforms sequentially applies a list of transform specs to value.
@@ -149,8 +148,49 @@ func ApplyTransform(value any, step map[string]any, baseURL string) any {
 		}
 		return nil
 
+	case "regex", "regexextract":
+		if value == nil {
+			return nil
+		}
+		pattern := toString(step["pattern"])
+		if pattern == "" {
+			return ""
+		}
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return ""
+		}
+		group := 1
+		if g, ok := toFloat(step["group"]); ok {
+			group = int(g)
+		}
+		m := re.FindStringSubmatch(toString(value))
+		if m == nil {
+			return ""
+		}
+		if group >= 0 && group < len(m) {
+			return m[group]
+		}
+		return m[0]
+
+	case "regexreplace":
+		if value == nil {
+			return nil
+		}
+		pattern := toString(step["pattern"])
+		to := toString(step["to"])
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			return toString(value)
+		}
+		return re.ReplaceAllString(toString(value), to)
+
 	case "parsedate":
-		if t := ParseDate(value); t != nil {
+		dateOrder := toString(step["dateOrder"])
+		if dateOrder == "" {
+			dateOrder = "dmy"
+		}
+		if t := ParseDateWithOptions(value, dateOrder, time.Time{}); t != nil {
 			return *t
 		}
 		return nil
@@ -191,71 +231,8 @@ func ParseNumber(v any) (float64, bool) {
 	return f, true
 }
 
-// ParseDate parses ISO-8601, common date formats, Unix timestamps, or relative strings ("2 days ago").
+// ParseDate parses ISO-8601, Unix timestamps, numeric slash/dot/dash dates,
+// localized month names (EN, PT, ES, FR, DE, IT, RU), and multilingual relative strings.
 func ParseDate(v any) *time.Time {
-	if v == nil {
-		return nil
-	}
-	if t, ok := v.(time.Time); ok {
-		return &t
-	}
-	if f, ok := toFloat(v); ok {
-		sec := int64(f)
-		if sec > 1_000_000_000_000 {
-			t := time.UnixMilli(sec).UTC()
-			return &t
-		}
-		if sec > 1_000_000_000 {
-			t := time.Unix(sec, 0).UTC()
-			return &t
-		}
-	}
-	s := strings.TrimSpace(toString(v))
-	if s == "" {
-		return nil
-	}
-	layouts := []string{
-		time.RFC3339,
-		time.RFC3339Nano,
-		"2006-01-02 15:04:05",
-		"2006-01-02",
-		"January 2, 2006",
-		"Jan 2, 2006",
-		"02/01/2006",
-		"2006/01/02",
-	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			u := t.UTC()
-			return &u
-		}
-	}
-	if m := relativeRe.FindStringSubmatch(s); m != nil {
-		n, err := strconv.Atoi(m[1])
-		if err == nil {
-			now := time.Now().UTC()
-			unit := strings.ToLower(m[2])
-			var t time.Time
-			switch {
-			case strings.HasPrefix(unit, "sec"):
-				t = now.Add(-time.Duration(n) * time.Second)
-			case strings.HasPrefix(unit, "min"):
-				t = now.Add(-time.Duration(n) * time.Minute)
-			case strings.HasPrefix(unit, "hour"), strings.HasPrefix(unit, "hr"):
-				t = now.Add(-time.Duration(n) * time.Hour)
-			case strings.HasPrefix(unit, "day"):
-				t = now.AddDate(0, 0, -n)
-			case strings.HasPrefix(unit, "week"):
-				t = now.AddDate(0, 0, -n*7)
-			case strings.HasPrefix(unit, "month"):
-				t = now.AddDate(0, -n, 0)
-			case strings.HasPrefix(unit, "year"):
-				t = now.AddDate(-n, 0, 0)
-			}
-			if !t.IsZero() {
-				return &t
-			}
-		}
-	}
-	return nil
+	return ParseDateWithOptions(v, "dmy", time.Time{})
 }
