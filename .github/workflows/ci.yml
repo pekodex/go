@@ -17,8 +17,14 @@ jobs:
       - name: Checkout peko/spec
         uses: actions/checkout@v4
         with:
-          repository: pekodex/spec
+          repository: ${{ github.repository_owner }}/spec
           path: spec
+
+      - name: Checkout peko/sources
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/sources
+          path: sources
 
       - name: Verify README header/footer
         run: python3 spec/scripts/sync_readmes.py --check --repo go --readme go/README.md
@@ -32,6 +38,7 @@ jobs:
         working-directory: go
         env:
           PEKODEX_SPEC_DIR: ../spec
+          PEKODEX_SOURCES_DIR: ../sources
         run: |
           go vet ./...
           go test -race -v ./...

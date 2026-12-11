@@ -23,7 +23,11 @@ func (c *stubHTTPClient) Send(_ context.Context, req HTTPRequest) (*HTTPResponse
 }
 
 func TestNovelCoolManifestFilteringPaginationAndMultiSubdomain(t *testing.T) {
-	manifestPath := filepath.Join("..", "sources", "sources", "novelcool.json")
+	sourcesDir := os.Getenv("PEKODEX_SOURCES_DIR")
+	if sourcesDir == "" {
+		sourcesDir = filepath.Join("..", "sources")
+	}
+	manifestPath := filepath.Join(sourcesDir, "sources", "novelcool.json")
 	raw, err := os.ReadFile(manifestPath)
 	if err != nil {
 		t.Fatalf("read novelcool.json: %v", err)

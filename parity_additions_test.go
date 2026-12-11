@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -13,6 +14,13 @@ import (
 
 	pekodex "github.com/pekodex/go"
 )
+
+func testSourcesDir() string {
+	if dir := os.Getenv("PEKODEX_SOURCES_DIR"); dir != "" {
+		return dir
+	}
+	return filepath.Join("..", "sources")
+}
 
 type captureHTTPClient struct {
 	requests []pekodex.HTTPRequest
@@ -70,7 +78,7 @@ func TestDefaultHTTPClientPreferHTTP1ForcesHTTP11OverTLS(t *testing.T) {
 }
 
 func TestMangaBallManifestHTTP1OriginAndUniversalFields(t *testing.T) {
-	manifestPath := filepath.Join("..", "sources", "sources", "mangaball.json")
+	manifestPath := filepath.Join(testSourcesDir(), "sources", "mangaball.json")
 	manifest, err := pekodex.LoadFile(manifestPath, "")
 	if err != nil {
 		t.Fatalf("LoadFile(mangaball.json): %v", err)
@@ -134,7 +142,7 @@ func TestMangaBallManifestHTTP1OriginAndUniversalFields(t *testing.T) {
 }
 
 func TestMangaDexDataSaverAndUniversalFields(t *testing.T) {
-	manifestPath := filepath.Join("..", "sources", "sources", "mangadex.json")
+	manifestPath := filepath.Join(testSourcesDir(), "sources", "mangadex.json")
 	manifest, err := pekodex.LoadFile(manifestPath, "")
 	if err != nil {
 		t.Fatalf("LoadFile(mangadex.json): %v", err)
@@ -234,7 +242,7 @@ func TestMangaDexDataSaverAndUniversalFields(t *testing.T) {
 }
 
 func TestMangaDexExternalIDs(t *testing.T) {
-	manifestPath := filepath.Join("..", "sources", "sources", "mangadex.json")
+	manifestPath := filepath.Join(testSourcesDir(), "sources", "mangadex.json")
 	manifest, err := pekodex.LoadFile(manifestPath, "")
 	if err != nil {
 		t.Fatalf("LoadFile(mangadex.json): %v", err)

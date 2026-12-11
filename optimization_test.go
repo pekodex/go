@@ -55,7 +55,11 @@ func (o *recordingObserver) OnMirrorSwitch(sourceID, fromOrigin, toOrigin string
 }
 
 func TestCanonicalCacheKeyMatchesSpecVectors(t *testing.T) {
-	contractPath := filepath.Join("..", "spec", "v1", "client_contract.json")
+	specDir := os.Getenv("PEKODEX_SPEC_DIR")
+	if specDir == "" {
+		specDir = filepath.Join("..", "spec")
+	}
+	contractPath := filepath.Join(specDir, "v1", "client_contract.json")
 	raw, err := os.ReadFile(contractPath)
 	if err != nil {
 		t.Fatalf("read client_contract.json: %v", err)
