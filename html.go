@@ -2,10 +2,32 @@ package pekodex
 
 import (
 	"strings"
+	"sync"
 
 	"github.com/PuerkitoBio/goquery"
 	"golang.org/x/net/html"
 )
+
+type parsedHTMLCandidate struct {
+	css  string
+	mode string
+}
+
+var htmlSelectorCache sync.Map // map[string][]parsedHTMLCandidate
+
+func compiledHTMLCandidates(selector string) []parsedHTMLCandidate {
+	if cached, ok := htmlSelectorCache.Load(selector); ok {
+		return cached.([]parsedHTMLCandidate)
+	}
+	alts := splitHTMLFallbacks(selector)
+	out := make([]parsedHTMLCandidate, 0, len(alts))
+	for _, alt := range alts {
+		css, mode := splitSelectorMode(alt)
+		out = append(out, parsedHTMLCandidate{css: css, mode: mode})
+	}
+	htmlSelectorCache.Store(selector, out)
+	return out
+}
 
 // ParseHTMLDocument parses an HTML string into a goquery Document.
 func ParseHTMLDocument(body string) (*goquery.Document, error) {
@@ -14,12 +36,11 @@ func ParseHTMLDocument(body string) (*goquery.Document, error) {
 
 // SelectHTMLElements selects elements matching a CSS selector (supports `||` fallback chains).
 func SelectHTMLElements(sel *goquery.Selection, selector string) []*goquery.Selection {
-	for _, alt := range splitHTMLFallbacks(selector) {
-		css, _ := splitSelectorMode(alt)
-		if css == "" {
+	for _, cand := range compiledHTMLCandidates(selector) {
+		if cand.css == "" {
 			continue
 		}
-		matches := sel.Find(css)
+		matches := sel.Find(cand.css)
 		if matches.Length() > 0 {
 			out := make([]*goquery.Selection, 0, matches.Length())
 			matches.Each(func(_ int, s *goquery.Selection) {
@@ -33,9 +54,8 @@ func SelectHTMLElements(sel *goquery.Selection, selector string) []*goquery.Sele
 
 // HTMLExists returns true if any fallback selector matches at least one element.
 func HTMLExists(sel *goquery.Selection, selector string) bool {
-	for _, alt := range splitHTMLFallbacks(selector) {
-		css, _ := splitSelectorMode(alt)
-		if css != "" && sel.Find(css).Length() > 0 {
+	for _, cand := range compiledHTMLCandidates(selector) {
+		if cand.css != "" && sel.Find(cand.css).Length() > 0 {
 			return true
 		}
 	}
@@ -45,19 +65,18 @@ func HTMLExists(sel *goquery.Selection, selector string) bool {
 // ExtractHTMLValue extracts the first non-empty string using Pekodex HTML selector syntax
 // (`css@attr`, `css::text`, `css::ownText`, `css::html`, `@attr` on self, and `||` fallbacks).
 func ExtractHTMLValue(sel *goquery.Selection, selector string) string {
-	for _, alt := range splitHTMLFallbacks(selector) {
-		css, mode := splitSelectorMode(alt)
+	for _, cand := range compiledHTMLCandidates(selector) {
 		var target *goquery.Selection
-		if css == "" {
+		if cand.css == "" {
 			target = sel
 		} else {
-			found := sel.Find(css)
+			found := sel.Find(cand.css)
 			if found.Length() == 0 {
 				continue
 			}
 			target = found.First()
 		}
-		val := strings.TrimSpace(readNodeValue(target, mode))
+		val := strings.TrimSpace(readNodeValue(target, cand.mode))
 		if val != "" {
 			return val
 		}
@@ -67,16 +86,15 @@ func ExtractHTMLValue(sel *goquery.Selection, selector string) string {
 
 // ExtractHTMLValues extracts all non-empty strings matching the first successful fallback selector.
 func ExtractHTMLValues(sel *goquery.Selection, selector string) []string {
-	for _, alt := range splitHTMLFallbacks(selector) {
-		css, mode := splitSelectorMode(alt)
+	for _, cand := range compiledHTMLCandidates(selector) {
 		var out []string
-		if css == "" {
-			if v := strings.TrimSpace(readNodeValue(sel, mode)); v != "" {
+		if cand.css == "" {
+			if v := strings.TrimSpace(readNodeValue(sel, cand.mode)); v != "" {
 				out = append(out, v)
 			}
 		} else {
-			sel.Find(css).Each(func(_ int, s *goquery.Selection) {
-				if v := strings.TrimSpace(readNodeValue(s, mode)); v != "" {
+			sel.Find(cand.css).Each(func(_ int, s *goquery.Selection) {
+				if v := strings.TrimSpace(readNodeValue(s, cand.mode)); v != "" {
 					out = append(out, v)
 				}
 			})

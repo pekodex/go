@@ -4,10 +4,12 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var (
-	jpFilterRe = regexp.MustCompile(`^\?\(@\.([a-zA-Z0-9_\-]+)\s*==\s*['"]([^'"]*)['"]\)$`)
+	jpFilterRe   = regexp.MustCompile(`^\?\(@\.([a-zA-Z0-9_\-]+)\s*==\s*['"]([^'"]*)['"]\)$`)
+	jpTokenCache sync.Map // map[string][]jpToken
 )
 
 // EvalJSONPath evaluates a Pekodex JSONPath expression against root, returning a single value or slice.
@@ -21,7 +23,7 @@ func EvalJSONPath(root any, path string) any {
 	} else if strings.HasPrefix(p, "$") {
 		p = p[1:]
 	}
-	tokens := tokenizeJSONPath(p)
+	tokens := cachedTokenizeJSONPath(p)
 	if len(tokens) == 0 {
 		return root
 	}
@@ -33,6 +35,15 @@ func EvalJSONPath(root any, path string) any {
 		return nil
 	}
 	return results[0]
+}
+
+func cachedTokenizeJSONPath(path string) []jpToken {
+	if cached, ok := jpTokenCache.Load(path); ok {
+		return cached.([]jpToken)
+	}
+	tokens := tokenizeJSONPath(path)
+	jpTokenCache.Store(path, tokens)
+	return tokens
 }
 
 // EvalJSONPathList evaluates a JSONPath and always returns a slice of matched values.

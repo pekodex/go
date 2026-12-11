@@ -6,7 +6,22 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
+
+var templateRegexCache sync.Map // map[string]*regexp.Regexp
+
+func cachedCompileRegex(pattern string) (*regexp.Regexp, error) {
+	if cached, ok := templateRegexCache.Load(pattern); ok {
+		return cached.(*regexp.Regexp), nil
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	templateRegexCache.Store(pattern, re)
+	return re, nil
+}
 
 // OmitSentinel indicates that a template expression evaluated to `omit` / `omitIfBlank`.
 type OmitSentinel struct{}
@@ -300,7 +315,7 @@ func applyPipe(val any, stage string, ctx map[string]any, root any) any {
 		if len(args) > 1 {
 			replacement = toString(evalExpr(args[1], ctx, root))
 		}
-		re, err := regexp.Compile(pattern)
+		re, err := cachedCompileRegex(pattern)
 		if err != nil {
 			return val
 		}

@@ -106,6 +106,7 @@ func AnalyzeHTML(requestedURL, finalURL string, statusCode int, headers map[stri
 	}
 
 	doc, _ := goquery.NewDocumentFromReader(strings.NewReader(body))
+	// steward:allow-pekodex.waf-no-full-body-lowercase (theme fingerprinting tool, not WAF detection)
 	lower := strings.ToLower(body)
 	title := ""
 	htmlLang := ""

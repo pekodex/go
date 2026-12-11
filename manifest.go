@@ -107,6 +107,14 @@ type PaginationSpec struct {
 	NextURLPath     string `json:"nextUrlPath,omitempty"`
 }
 
+type CacheHint struct {
+	TTLSeconds                  int      `json:"ttlSeconds,omitempty"`
+	StaleWhileRevalidateSeconds int      `json:"staleWhileRevalidateSeconds,omitempty"`
+	EphemeralUrls               bool     `json:"ephemeralUrls,omitempty"`
+	ReadOnly                    *bool    `json:"readOnly,omitempty"`
+	VaryBy                      []string `json:"varyBy,omitempty"`
+}
+
 type OperationSpec struct {
 	DelegateTo         string             `json:"delegateTo,omitempty"`
 	OverrideVars       map[string]any     `json:"overrideVars,omitempty"`
@@ -126,6 +134,7 @@ type OperationSpec struct {
 	NextCursor         string             `json:"nextCursor,omitempty"`
 	ReverseItems       bool               `json:"reverseItems,omitempty"`
 	Pagination         *PaginationSpec    `json:"pagination,omitempty"`
+	Cache              *CacheHint         `json:"cache,omitempty"`
 	Map                map[string]any     `json:"map,omitempty"`
 	AfterFireAndForget *FireAndForgetSpec `json:"afterFireAndForget,omitempty"`
 }

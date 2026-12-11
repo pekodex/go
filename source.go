@@ -18,6 +18,40 @@ type Source struct {
 	HTTPClient         HTTPClient
 	DefaultLanguage    string
 	DefaultPreferences map[string]any
+	Observer           Observer
+}
+
+// ChaptersOptions configures incremental chapter pagination and filtering.
+type ChaptersOptions struct {
+	ScanlatorBlacklist []string
+	// StopWhen halts pagination as soon as a chapter matches (e.g. already stored locally).
+	// The matching chapter itself is not appended to the returned slice.
+	StopWhen func(Chapter) bool
+	// MaxPages overrides the manifest pagination.maxPages when > 0.
+	MaxPages int
+	// OnPage is invoked after each fetched page with the newly added chapters on that page.
+	OnPage func([]Chapter)
+}
+
+type parsedResponseBody struct {
+	isHTML   bool
+	htmlDoc  *goquery.Document
+	jsonData any
+}
+
+func parseResponseBody(responseType, body string) (*parsedResponseBody, error) {
+	if responseType == "html" {
+		doc, err := ParseHTMLDocument(body)
+		if err != nil {
+			return nil, &ExtractionError{Message: "failed to parse HTML", Cause: err}
+		}
+		return &parsedResponseBody{isHTML: true, htmlDoc: doc}, nil
+	}
+	var decoded any
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		return nil, &ExtractionError{Message: "expected JSON response: " + err.Error(), Cause: err}
+	}
+	return &parsedResponseBody{isHTML: false, jsonData: decoded}, nil
 }
 
 // NewSource creates a Source with an optional custom HTTPClient.
@@ -69,14 +103,15 @@ func (s *Source) Details(ctx context.Context, manga Manga, language string) (Man
 	lang := s.resolveLanguage(language, manga.Language)
 	evalCtx := s.baseContext(lang, nil, map[string]any{"manga": manga.ToContextMap()})
 
-	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, op, evalCtx)
+	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, "details", lang, op, evalCtx)
 	if err != nil {
 		return Manga{}, err
 	}
-	extracted, err := s.extractSingleObject(op, resp.Body, evalCtx, reqOrigin)
+	parsed, err := parseResponseBody(op.ResponseType, resp.Body)
 	if err != nil {
 		return Manga{}, err
 	}
+	extracted := s.extractSingleObjectParsed(op, parsed, evalCtx, reqOrigin)
 	if extracted == nil {
 		return Manga{}, &ExtractionError{Message: fmt.Sprintf("details extraction returned empty result for %q", manga.URL)}
 	}
@@ -85,6 +120,14 @@ func (s *Source) Details(ctx context.Context, manga Manga, language string) (Man
 
 // Chapters fetches chapters for manga, running any `ensure` steps and automatic `pagination`.
 func (s *Source) Chapters(ctx context.Context, manga Manga, language string, scanlatorBlacklist []string) ([]Chapter, error) {
+	return s.ChaptersWithOptions(ctx, manga, language, ChaptersOptions{
+		ScanlatorBlacklist: scanlatorBlacklist,
+	})
+}
+
+// ChaptersWithOptions fetches chapters with optional early-stop (StopWhen),
+// MaxPages override, and per-page callback (OnPage).
+func (s *Source) ChaptersWithOptions(ctx context.Context, manga Manga, language string, opts ChaptersOptions) ([]Chapter, error) {
 	op, err := s.requireOp("chapters")
 	if err != nil {
 		return nil, err
@@ -105,7 +148,7 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 	}
 
 	blacklist := map[string]bool{}
-	for _, b := range scanlatorBlacklist {
+	for _, b := range opts.ScanlatorBlacklist {
 		if t := strings.ToLower(strings.TrimSpace(b)); t != "" {
 			blacklist[t] = true
 		}
@@ -123,6 +166,12 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 			maxPages = 200
 		}
 		page = pag.StartPage
+	}
+	if opts.MaxPages > 0 && (maxPages == 1 || opts.MaxPages < maxPages) {
+		maxPages = opts.MaxPages
+		if maxPages > 200 {
+			maxPages = 200
+		}
 	}
 
 	var nextURL string
@@ -144,20 +193,22 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 		var resp *HTTPResponse
 		var reqOrigin string
 		if nextURL != "" {
-			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, nextURL, evalCtx)
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, "chapters", lang, op, nextURL, evalCtx)
 		} else {
-			resp, reqOrigin, err = s.executeRequestWithOrigin(ctx, op, evalCtx)
+			resp, reqOrigin, err = s.executeRequestWithOrigin(ctx, "chapters", lang, op, evalCtx)
 		}
 		if err != nil {
 			return nil, err
 		}
 
-		rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
+		parsed, err := parseResponseBody(op.ResponseType, resp.Body)
 		if err != nil {
 			return nil, err
 		}
+		rawItems := s.extractItemListParsed(op, parsed, evalCtx, reqOrigin)
 
-		addedThisPage := 0
+		pageItems := make([]Chapter, 0, len(rawItems))
+		stoppedEarly := false
 		for _, fields := range rawItems {
 			ch, ok := s.buildChapter(fields, lang)
 			if !ok {
@@ -170,18 +221,28 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 			if len(blacklist) > 0 && ch.Scanlator != "" && blacklist[strings.ToLower(strings.TrimSpace(ch.Scanlator))] {
 				continue
 			}
+			if opts.StopWhen != nil && opts.StopWhen(ch) {
+				stoppedEarly = true
+				break
+			}
 			result = append(result, ch)
-			addedThisPage++
+			pageItems = append(pageItems, ch)
+		}
+		if opts.OnPage != nil && len(pageItems) > 0 {
+			opts.OnPage(pageItems)
+		}
+		if stoppedEarly {
+			break
 		}
 
 		if pag == nil || !pag.Enabled {
 			break
 		}
-		if len(rawItems) == 0 || addedThisPage == 0 {
+		if len(rawItems) == 0 || len(pageItems) == 0 {
 			break
 		}
 
-		nextLink, hasLinkRule := s.resolveNextPageURL(pag, resp.Body, reqOrigin)
+		nextLink, hasLinkRule := s.resolveNextPageURLParsed(pag, parsed, reqOrigin)
 		if hasLinkRule {
 			if nextLink == "" || nextLink == nextURL {
 				break
@@ -191,7 +252,7 @@ func (s *Source) Chapters(ctx context.Context, manga Manga, language string, sca
 			continue
 		}
 
-		if !s.evalPaginationHasNext(op, pag, resp.Body, evalCtx) {
+		if !s.evalPaginationHasNextParsed(op, pag, parsed, evalCtx) {
 			break
 		}
 		page++
@@ -248,23 +309,24 @@ func (s *Source) Pages(ctx context.Context, chapter Chapter, language string) ([
 		var reqURL string
 		if nextURL != "" {
 			reqURL = nextURL
-			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, nextURL, evalCtx)
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, "pages", lang, op, nextURL, evalCtx)
 		} else {
 			reqURL, err = s.buildURL(op.Path, op.Query, evalCtx)
 			if err != nil {
 				return nil, err
 			}
-			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, op, reqURL, evalCtx)
+			resp, reqOrigin, err = s.executeRequestToURLWithOrigin(ctx, "pages", lang, op, reqURL, evalCtx)
 		}
 		if err != nil {
 			return nil, err
 		}
 		visitedReqURLs[reqURL] = true
 
-		rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
+		parsed, err := parseResponseBody(op.ResponseType, resp.Body)
 		if err != nil {
 			return nil, err
 		}
+		rawItems := s.extractItemListParsed(op, parsed, evalCtx, reqOrigin)
 
 		addedThisPage := 0
 		for _, fields := range rawItems {
@@ -288,7 +350,7 @@ func (s *Source) Pages(ctx context.Context, chapter Chapter, language string) ([
 			break
 		}
 
-		nextLink, hasLinkRule := s.resolveNextPageURL(pag, resp.Body, reqOrigin)
+		nextLink, hasLinkRule := s.resolveNextPageURLParsed(pag, parsed, reqOrigin)
 		if hasLinkRule {
 			if nextLink == "" || nextLink == nextURL || visitedReqURLs[nextLink] {
 				break
@@ -298,7 +360,7 @@ func (s *Source) Pages(ctx context.Context, chapter Chapter, language string) ([
 			continue
 		}
 
-		if !s.evalPaginationHasNext(op, pag, resp.Body, evalCtx) {
+		if !s.evalPaginationHasNextParsed(op, pag, parsed, evalCtx) {
 			break
 		}
 		page++
@@ -383,14 +445,15 @@ func (s *Source) runMangaListOp(ctx context.Context, opName, query string, opts 
 	}
 
 	evalCtx := s.baseContext(lang, opts.Preferences, extra)
-	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, op, evalCtx)
+	resp, reqOrigin, err := s.executeRequestWithOrigin(ctx, opName, lang, op, evalCtx)
 	if err != nil {
 		return nil, err
 	}
-	rawItems, err := s.extractItemList(op, resp.Body, evalCtx, reqOrigin)
+	parsed, err := parseResponseBody(op.ResponseType, resp.Body)
 	if err != nil {
 		return nil, err
 	}
+	rawItems := s.extractItemListParsed(op, parsed, evalCtx, reqOrigin)
 
 	mangas := make([]Manga, 0, len(rawItems))
 	for _, fields := range rawItems {
@@ -407,9 +470,9 @@ func (s *Source) runMangaListOp(ctx context.Context, opName, query string, opts 
 
 	return &MangasPage{
 		Items:       mangas,
-		HasNextPage: s.evalHasNextPage(op, resp.Body, evalCtx),
+		HasNextPage: s.evalHasNextPageParsed(op, parsed, evalCtx),
 		Page:        opts.Page,
-		NextCursor:  s.extractNextCursor(op, resp.Body),
+		NextCursor:  s.extractNextCursorParsed(op, parsed),
 	}, nil
 }
 
@@ -478,16 +541,15 @@ func (s *Source) requireOp(name string) (*OperationSpec, error) {
 	return op, nil
 }
 
-func (s *Source) executeRequestWithOrigin(ctx context.Context, op *OperationSpec, evalCtx map[string]any) (*HTTPResponse, string, error) {
+func (s *Source) executeRequestWithOrigin(ctx context.Context, opName, lang string, op *OperationSpec, evalCtx map[string]any) (*HTTPResponse, string, error) {
 	targetURL, err := s.buildURL(op.Path, op.Query, evalCtx)
 	if err != nil {
 		return nil, s.Manifest.BaseURL, err
 	}
-	resp, err := s.sendOpRequest(ctx, op, targetURL, evalCtx)
-	return resp, requestOrigin(targetURL, s.Manifest.BaseURL), err
+	return s.sendOpRequestWithMirrors(ctx, opName, lang, op, targetURL, evalCtx)
 }
 
-func (s *Source) executeRequestToURLWithOrigin(ctx context.Context, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, string, error) {
+func (s *Source) executeRequestToURLWithOrigin(ctx context.Context, opName, lang string, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, string, error) {
 	full := targetURL
 	if !strings.HasPrefix(full, "http://") && !strings.HasPrefix(full, "https://") {
 		if !strings.HasPrefix(full, "/") {
@@ -495,8 +557,7 @@ func (s *Source) executeRequestToURLWithOrigin(ctx context.Context, op *Operatio
 		}
 		full = s.Manifest.BaseURL + full
 	}
-	resp, err := s.sendOpRequest(ctx, op, full, evalCtx)
-	return resp, requestOrigin(full, s.Manifest.BaseURL), err
+	return s.sendOpRequestWithMirrors(ctx, opName, lang, op, full, evalCtx)
 }
 
 func requestOrigin(rawURL, fallback string) string {
@@ -507,7 +568,65 @@ func requestOrigin(rawURL, fallback string) string {
 	return fallback
 }
 
-func (s *Source) sendOpRequest(ctx context.Context, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, error) {
+func (s *Source) sendOpRequestWithMirrors(ctx context.Context, opName, lang string, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, string, error) {
+	resp, err := s.sendOpRequest(ctx, opName, lang, op, targetURL, evalCtx)
+	if err == nil || len(s.Manifest.Mirrors) == 0 || !isMirrorFailoverEligible(err) {
+		return resp, requestOrigin(targetURL, s.Manifest.BaseURL), err
+	}
+	primaryBase := strings.TrimRight(s.Manifest.BaseURL, "/")
+	if primaryBase == "" || !strings.HasPrefix(targetURL, primaryBase) {
+		return nil, requestOrigin(targetURL, s.Manifest.BaseURL), err
+	}
+	suffix := strings.TrimPrefix(targetURL, primaryBase)
+	lastErr := err
+	prevOrigin := primaryBase
+	for _, mirror := range s.Manifest.Mirrors {
+		mirrorBase := strings.TrimRight(strings.TrimSpace(mirror), "/")
+		if mirrorBase == "" || mirrorBase == primaryBase {
+			continue
+		}
+		if s.Observer != nil {
+			s.Observer.OnMirrorSwitch(s.Manifest.ID, prevOrigin, mirrorBase, lastErr)
+		}
+		mirrorURL := mirrorBase + suffix
+		mResp, mErr := s.sendOpRequest(ctx, opName, lang, op, mirrorURL, evalCtx)
+		if mErr == nil {
+			return mResp, requestOrigin(mirrorURL, mirrorBase), nil
+		}
+		lastErr = mErr
+		prevOrigin = mirrorBase
+		if !isMirrorFailoverEligible(mErr) {
+			break
+		}
+	}
+	return nil, requestOrigin(targetURL, s.Manifest.BaseURL), lastErr
+}
+
+func isMirrorFailoverEligible(err error) bool {
+	if err == nil {
+		return false
+	}
+	if _, ok := err.(*WAFError); ok {
+		return true
+	}
+	if httpErr, ok := err.(*HTTPError); ok {
+		return httpErr.StatusCode == 0 || httpErr.StatusCode >= 500 || httpErr.StatusCode == 429
+	}
+	return false
+}
+
+func isOperationReadOnly(op *OperationSpec) bool {
+	if op == nil {
+		return false
+	}
+	if op.Cache != nil && op.Cache.ReadOnly != nil {
+		return *op.Cache.ReadOnly
+	}
+	m := strings.ToUpper(strings.TrimSpace(op.Method))
+	return m == "" || m == "GET" || m == "HEAD"
+}
+
+func (s *Source) sendOpRequest(ctx context.Context, opName, lang string, op *OperationSpec, targetURL string, evalCtx map[string]any) (*HTTPResponse, error) {
 	headers := map[string]string{}
 	for k, v := range s.Manifest.HTTP.Headers {
 		headers[k] = v
@@ -528,6 +647,12 @@ func (s *Source) sendOpRequest(ctx context.Context, op *OperationSpec, targetURL
 		BodyType:              bodyType,
 		StrictJSONContentType: s.Manifest.HTTP.StrictJSONContentType,
 		PreferHTTP1:           s.Manifest.HTTP.PreferHTTP1,
+		SourceID:              s.Manifest.ID,
+		Operation:             opName,
+		Language:              lang,
+		IsReadOnly:            isOperationReadOnly(op),
+		IsTelemetry:           false,
+		CacheHint:             op.Cache,
 	})
 }
 
@@ -554,6 +679,10 @@ func (s *Source) fireAndForget(spec *FireAndForgetSpec, evalCtx map[string]any) 
 		BodyType:              spec.BodyType,
 		StrictJSONContentType: s.Manifest.HTTP.StrictJSONContentType,
 		PreferHTTP1:           s.Manifest.HTTP.PreferHTTP1,
+		SourceID:              s.Manifest.ID,
+		Operation:             "fireAndForget",
+		IsReadOnly:            false,
+		IsTelemetry:           true,
 	})
 }
 
@@ -659,13 +788,9 @@ func renderBody(body any, evalCtx map[string]any) any {
 	}
 }
 
-func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[string]any, baseURL string) ([]map[string]any, error) {
-	if op.ResponseType == "html" {
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return nil, &ExtractionError{Message: "failed to parse HTML", Cause: err}
-		}
-		elements := SelectHTMLElements(doc.Selection, op.Items)
+func (s *Source) extractItemListParsed(op *OperationSpec, parsed *parsedResponseBody, evalCtx map[string]any, baseURL string) []map[string]any {
+	if parsed.isHTML {
+		elements := SelectHTMLElements(parsed.htmlDoc.Selection, op.Items)
 		out := make([]map[string]any, 0, len(elements))
 		for _, el := range elements {
 			mapped := s.mapHTMLNode(el, op.Map, evalCtx, baseURL)
@@ -677,13 +802,10 @@ func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[str
 			}
 			out = append(out, mapped)
 		}
-		return out, nil
+		return out
 	}
 
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return nil, &ExtractionError{Message: "expected JSON response: " + err.Error(), Cause: err}
-	}
+	decoded := parsed.jsonData
 	listCtx := mergeCtx(evalCtx, map[string]any{"doc": decoded})
 	var items []any
 	if op.Items != "" {
@@ -711,36 +833,28 @@ func (s *Source) extractItemList(op *OperationSpec, body string, evalCtx map[str
 		}
 		out = append(out, s.mapJSONNode(item, op.Map, listCtx, baseURL))
 	}
-	return out, nil
+	return out
 }
 
-func (s *Source) extractSingleObject(op *OperationSpec, body string, evalCtx map[string]any, baseURL string) (map[string]any, error) {
-	if op.ResponseType == "html" {
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return nil, &ExtractionError{Message: "failed to parse HTML", Cause: err}
-		}
-		target := doc.Selection
+func (s *Source) extractSingleObjectParsed(op *OperationSpec, parsed *parsedResponseBody, evalCtx map[string]any, baseURL string) map[string]any {
+	if parsed.isHTML {
+		target := parsed.htmlDoc.Selection
 		if op.Root != "" {
-			if els := SelectHTMLElements(doc.Selection, op.Root); len(els) > 0 {
+			if els := SelectHTMLElements(parsed.htmlDoc.Selection, op.Root); len(els) > 0 {
 				target = els[0]
 			}
 		}
-		return s.mapHTMLNode(target, op.Map, evalCtx, baseURL), nil
+		return s.mapHTMLNode(target, op.Map, evalCtx, baseURL)
 	}
 
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return nil, &ExtractionError{Message: "expected JSON response: " + err.Error(), Cause: err}
-	}
-	rootNode := decoded
+	rootNode := parsed.jsonData
 	if op.Root != "" {
-		rootNode = EvalJSONPath(decoded, op.Root)
+		rootNode = EvalJSONPath(parsed.jsonData, op.Root)
 	}
 	if rootNode == nil {
-		return nil, nil
+		return nil
 	}
-	return s.mapJSONNode(rootNode, op.Map, evalCtx, baseURL), nil
+	return s.mapJSONNode(rootNode, op.Map, evalCtx, baseURL)
 }
 
 func (s *Source) mapJSONNode(node any, mapSpec map[string]any, evalCtx map[string]any, baseURL string) map[string]any {
@@ -874,29 +988,21 @@ func (s *Source) applyFieldPost(val any, spec map[string]any, baseURL string) an
 	return cur
 }
 
-func (s *Source) evalHasNextPage(op *OperationSpec, body string, evalCtx map[string]any) bool {
-	if op.ResponseType == "html" {
+func (s *Source) evalHasNextPageParsed(op *OperationSpec, parsed *parsedResponseBody, evalCtx map[string]any) bool {
+	if parsed.isHTML {
 		if op.HasNextSelector == "" {
 			return false
 		}
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return false
-		}
-		return HTMLExists(doc.Selection, op.HasNextSelector)
+		return HTMLExists(parsed.htmlDoc.Selection, op.HasNextSelector)
 	}
 	if op.HasNextPage == "" {
 		return false
 	}
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return false
-	}
-	return EvalBool(op.HasNextPage, evalCtx, decoded)
+	return EvalBool(op.HasNextPage, evalCtx, parsed.jsonData)
 }
 
-func (s *Source) evalPaginationHasNext(op *OperationSpec, pag *PaginationSpec, body string, evalCtx map[string]any) bool {
-	if op.ResponseType == "html" {
+func (s *Source) evalPaginationHasNextParsed(op *OperationSpec, pag *PaginationSpec, parsed *parsedResponseBody, evalCtx map[string]any) bool {
+	if parsed.isHTML {
 		sel := pag.HasNextSelector
 		if sel == "" {
 			sel = op.HasNextSelector
@@ -904,11 +1010,7 @@ func (s *Source) evalPaginationHasNext(op *OperationSpec, pag *PaginationSpec, b
 		if sel == "" {
 			return false
 		}
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return false
-		}
-		return HTMLExists(doc.Selection, sel)
+		return HTMLExists(parsed.htmlDoc.Selection, sel)
 	}
 	expr := pag.HasNextPage
 	if expr == "" {
@@ -917,34 +1019,22 @@ func (s *Source) evalPaginationHasNext(op *OperationSpec, pag *PaginationSpec, b
 	if expr == "" {
 		return false
 	}
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return false
-	}
-	return EvalBool(expr, evalCtx, decoded)
+	return EvalBool(expr, evalCtx, parsed.jsonData)
 }
 
-func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string, baseURL string) (string, bool) {
+func (s *Source) resolveNextPageURLParsed(pag *PaginationSpec, parsed *parsedResponseBody, baseURL string) (string, bool) {
 	if baseURL == "" {
 		baseURL = s.Manifest.BaseURL
 	}
-	if pag.NextURLSelector != "" {
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return "", true
-		}
-		raw := strings.TrimSpace(ExtractHTMLValue(doc.Selection, pag.NextURLSelector))
+	if pag.NextURLSelector != "" && parsed.isHTML {
+		raw := strings.TrimSpace(ExtractHTMLValue(parsed.htmlDoc.Selection, pag.NextURLSelector))
 		if raw == "" {
 			return "", true
 		}
 		return resolveURL(baseURL, raw), true
 	}
-	if pag.NextURLPath != "" {
-		var decoded any
-		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-			return "", true
-		}
-		raw := strings.TrimSpace(toString(EvalJSONPath(decoded, pag.NextURLPath)))
+	if pag.NextURLPath != "" && !parsed.isHTML {
+		raw := strings.TrimSpace(toString(EvalJSONPath(parsed.jsonData, pag.NextURLPath)))
 		if raw == "" {
 			return "", true
 		}
@@ -953,22 +1043,14 @@ func (s *Source) resolveNextPageURL(pag *PaginationSpec, body string, baseURL st
 	return "", false
 }
 
-func (s *Source) extractNextCursor(op *OperationSpec, body string) string {
+func (s *Source) extractNextCursorParsed(op *OperationSpec, parsed *parsedResponseBody) string {
 	if op.NextCursor == "" {
 		return ""
 	}
-	if op.ResponseType == "html" {
-		doc, err := ParseHTMLDocument(body)
-		if err != nil {
-			return ""
-		}
-		return strings.TrimSpace(ExtractHTMLValue(doc.Selection, op.NextCursor))
+	if parsed.isHTML {
+		return strings.TrimSpace(ExtractHTMLValue(parsed.htmlDoc.Selection, op.NextCursor))
 	}
-	var decoded any
-	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
-		return ""
-	}
-	return strings.TrimSpace(toString(EvalJSONPath(decoded, op.NextCursor)))
+	return strings.TrimSpace(toString(EvalJSONPath(parsed.jsonData, op.NextCursor)))
 }
 
 func (s *Source) buildManga(fields map[string]any, language string, fallback *Manga) Manga {
